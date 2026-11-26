@@ -1,12 +1,15 @@
 package com.example.appmonitor
 
 import android.app.ActivityManager
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -14,6 +17,8 @@ import android.provider.Settings
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
+import android.webkit.CookieManager
+import android.webkit.URLUtil
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.LinearLayout
@@ -209,7 +214,10 @@ class MainActivity : AppCompatActivity() {
             )
             webViewClient = WebViewClient()
             settings.javaScriptEnabled = true
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
         }
+
+        setupDownloadListener()
 
         rootLayout.addView(expiredLayout)
         rootLayout.addView(permissionLayout)
@@ -222,6 +230,42 @@ class MainActivity : AppCompatActivity() {
         }
 
         checkAndLoadApp()
+    }
+
+    private fun setupDownloadListener() {
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            try {
+                if (url.startsWith("blob:")) {
+                    return@setDownloadListener
+                }
+
+                val request = DownloadManager.Request(Uri.parse(url))
+                val cookies = CookieManager.getInstance().getCookie(url)
+                if (!cookies.isNullOrBlank()) {
+                    request.addRequestHeader("Cookie", cookies)
+                }
+                if (!userAgent.isNullOrBlank()) {
+                    request.addRequestHeader("User-Agent", userAgent)
+                }
+
+                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                val isVideo = (mimeType?.startsWith("video/", ignoreCase = true) == true) ||
+                    fileName.endsWith(".mp4", ignoreCase = true) ||
+                    fileName.endsWith(".mkv", ignoreCase = true) ||
+                    fileName.endsWith(".webm", ignoreCase = true)
+
+                val targetDir = if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_DOWNLOADS
+                request.setDestinationInExternalPublicDir(targetDir, "AppMonitor/$fileName")
+                request.setMimeType(mimeType)
+                request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                request.allowScanningByMediaScanner()
+
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                dm.enqueue(request)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
     }
 
     override fun onResume() {
@@ -291,7 +335,7 @@ class MainActivity : AppCompatActivity() {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (!pm.isIgnoringBatteryOptimizations(packageName)) {
                 val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = android.net.Uri.parse("package:$packageName")
+                    data = Uri.parse("package:$packageName")
                 }
                 startActivity(intent)
             }
