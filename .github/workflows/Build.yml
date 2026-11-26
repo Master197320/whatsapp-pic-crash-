@@ -18,15 +18,54 @@ jobs:
         distribution: 'temurin'
         java-version: '17'
 
-    - name: Build with Gradle
+    - name: Decode Release Keystore
+      if: env.SIGNING_KEY_BASE64 != ''
+      env:
+        SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+      run: |
+        mkdir -p android-signing
+        echo "$SIGNING_KEY_BASE64" | base64 -d > android-signing/release.keystore
+
+    - name: Build Release APK with Gradle
       uses: gradle/gradle-build-action@v2
       with:
         gradle-version: '8.4'
-        arguments: assembleDebug --info
+        arguments: assembleRelease
         cache-read-only: true
+
+    - name: Sign Release APK
+      if: env.SIGNING_KEY_BASE64 != ''
+      env:
+        KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      run: |
+        BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
+        UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+        ALIGNED_APK="app/build/outputs/apk/release/app-release-aligned.apk"
+        SIGNED_APK="app/build/outputs/apk/release/app-release-signed.apk"
+
+        if [ -f "$UNSIGNED_APK" ]; then
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks android-signing/release.keystore \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --key-pass "pass:$KEY_PASSWORD" \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$SIGNED_APK"
+        fi
+
+    - name: Clean Signing Keystore
+      if: always()
+      run: rm -rf android-signing
 
     - name: Upload APK Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: app-debug
-        path: app/build/outputs/apk/debug/app-debug.apk
+        name: app-release
+        path: |
+          app/build/outputs/apk/release/app-release-signed.apk
+          app/build/outputs/apk/release/app-release-unsigned.apk
+        if-no-files-found: ignore
