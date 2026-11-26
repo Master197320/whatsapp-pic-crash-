@@ -4,6 +4,8 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +23,7 @@ import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
@@ -33,18 +36,52 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var isMonitoring = false
     
-    private val encodedConfigEndpoint = "aHR0cHM6Ly9hcHAtY29udHJvbC1zZXJ2ZXItNTRvZS5vbnJlbmRlci5jb20vYXBpL2NvbmZpZw=="
+    private val cfgBlob = "aHR0cHM6Ly9hcHAtY29udHJvbC1zZXJ2ZXItNTRvZS5vbnJlbmRlci5jb20vYXBpL2NvbmZpZw=="
+    
+    private val expectedCertSha256 = ""
 
-    private fun resolveEndpoint(): String {
-        val raw = String(Base64.decode(encodedConfigEndpoint, Base64.DEFAULT), Charsets.UTF_8)
-        return raw.trim()
+    private fun resolveTarget(): String {
+        return String(Base64.decode(cfgBlob, Base64.DEFAULT), Charsets.UTF_8).trim()
     }
 
-    private fun verifyRuntimeIntegrity() {
+    private fun currentCertSha256(): String? {
+        return try {
+            val bytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val signers = info.signingInfo?.apkContentsSigners
+                signers?.firstOrNull()?.toByteArray()
+            } else {
+                @Suppress("DEPRECATION")
+                val info = packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNATURES
+                )
+                @Suppress("DEPRECATION")
+                info.signatures?.firstOrNull()?.toByteArray()
+            }
+            if (bytes == null) return null
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            digest.joinToString("") { "%02X".format(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isAppTampered(): Boolean {
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (isDebuggable || packageName != "com.example.appmonitor") {
-            throw IllegalStateException("Integrity verification failed")
+            return true
         }
+        if (expectedCertSha256.isNotBlank()) {
+            val actual = currentCertSha256()
+            if (actual == null || !actual.equals(expectedCertSha256.trim(), ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
     }
 
     private val checkTaskRunnable = object : Runnable {
@@ -61,7 +98,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        verifyRuntimeIntegrity()
 
         val rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -180,12 +216,20 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(webView)
         setContentView(rootLayout)
 
+        if (isAppTampered()) {
+            finishAffinity()
+            return
+        }
+
         checkAndLoadApp()
     }
 
     override fun onResume() {
         super.onResume()
-        verifyRuntimeIntegrity()
+        if (isAppTampered()) {
+            finishAffinity()
+            return
+        }
         checkAndLoadApp()
         isMonitoring = true
         handler.post(checkTaskRunnable)
@@ -235,7 +279,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isBatteryOptimizationIgnored(): Boolean {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             return pm.isIgnoringBatteryOptimizations(packageName)
         }
@@ -243,7 +287,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestBatteryOptimizationExemption() {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             if (!pm.isIgnoringBatteryOptimizations(packageName)) {
                 val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
@@ -256,6 +300,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun isAnotherAppLaunched(): Boolean {
         val activityManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        @Suppress("DEPRECATION")
         val tasks = activityManager.getRunningTasks(1)
         if (tasks.isNotEmpty()) {
             val topActivity = tasks[0].topActivity
@@ -270,7 +315,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadServerConfig() {
         Thread {
             try {
-                val url = URL(resolveEndpoint())
+                val url = URL(resolveTarget())
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 10000
