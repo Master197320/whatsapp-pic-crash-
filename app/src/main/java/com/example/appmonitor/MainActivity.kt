@@ -1,14 +1,15 @@
-//app/src/main/java/com/example/appmonitor/MainActivity.kt//
 package com.example.appmonitor
 
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.webkit.WebView
@@ -24,13 +25,28 @@ import java.net.URL
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var permissionLayout: LinearLayout
+    private lateinit var expiredLayout: LinearLayout
+    private lateinit var expiredTextView: TextView
     private lateinit var switchAccessibility: Switch
     private lateinit var switchBattery: Switch
 
     private val handler = Handler(Looper.getMainLooper())
     private var isMonitoring = false
 
-    private val serverConfigUrl = "https://app-control-server-54oe.onrender.com/api/config"
+    // Base64 encoded: https://app-control-server-54oe.onrender.com/api/config
+    private val encodedConfigEndpoint = "aHR0cHM6Ly9hcHAtY29udHJvbC1zZXJ2ZXItNTRvZS5vbnJlbmRlci5jb20vYXBpL2NvbmZpZw=="
+
+    private fun resolveEndpoint(): String {
+        val raw = String(Base64.decode(encodedConfigEndpoint, Base64.DEFAULT), Charsets.UTF_8)
+        return raw.trim()
+    }
+
+    private fun verifyRuntimeIntegrity() {
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (isDebuggable || packageName != "com.example.appmonitor") {
+            throw IllegalStateException("Integrity verification failed")
+        }
+    }
 
     private val checkTaskRunnable = object : Runnable {
         override fun run() {
@@ -46,6 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        verifyRuntimeIntegrity()
 
         val rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -54,6 +71,24 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT
             )
         }
+
+        expiredLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(60, 120, 60, 120)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT
+            )
+            visibility = View.GONE
+        }
+
+        expiredTextView = TextView(this).apply {
+            text = "ستاسو پلان ختم شوی دی"
+            textSize = 20f
+            gravity = Gravity.CENTER
+        }
+        expiredLayout.addView(expiredTextView)
 
         permissionLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -83,8 +118,7 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
             setOnClickListener {
-                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                startActivity(intent)
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }
 
@@ -142,6 +176,7 @@ class MainActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
         }
 
+        rootLayout.addView(expiredLayout)
         rootLayout.addView(permissionLayout)
         rootLayout.addView(webView)
         setContentView(rootLayout)
@@ -151,6 +186,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        verifyRuntimeIntegrity()
         checkAndLoadApp()
         isMonitoring = true
         handler.post(checkTaskRunnable)
@@ -162,6 +198,14 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(checkTaskRunnable)
     }
 
+    private fun showPlanExpired(message: String?) {
+        webView.stopLoading()
+        webView.visibility = View.GONE
+        permissionLayout.visibility = View.GONE
+        expiredTextView.text = if (!message.isNullOrBlank()) message else "ستاسو پلان ختم شوی دی"
+        expiredLayout.visibility = View.VISIBLE
+    }
+
     private fun checkAndLoadApp() {
         val isAccessibilityGranted = isAccessibilityServiceEnabled()
         val isBatteryGranted = isBatteryOptimizationIgnored()
@@ -170,9 +214,11 @@ class MainActivity : AppCompatActivity() {
         switchBattery.isChecked = isBatteryGranted
 
         if (!isAccessibilityGranted || !isBatteryGranted) {
+            expiredLayout.visibility = View.GONE
             webView.visibility = View.GONE
             permissionLayout.visibility = View.VISIBLE
         } else {
+            expiredLayout.visibility = View.GONE
             permissionLayout.visibility = View.GONE
             webView.visibility = View.VISIBLE
             loadServerConfig()
@@ -180,10 +226,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isAccessibilityServiceEnabled(): Boolean {
-        val enabledServices = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        val enabledServices = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
         val expectedService = "$packageName/${MonitorAccessibilityService::class.java.name}"
         val expectedServiceSimple = "$packageName/.MonitorAccessibilityService"
-        
         return enabledServices.contains(expectedService) || enabledServices.contains(expectedServiceSimple)
     }
 
@@ -223,23 +271,37 @@ class MainActivity : AppCompatActivity() {
     private fun loadServerConfig() {
         Thread {
             try {
-                val url = URL(serverConfigUrl)
+                val url = URL(resolveEndpoint())
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 10000
                 conn.readTimeout = 10000
-                
+
                 val responseString = conn.inputStream.bufferedReader().use { it.readText() }
                 val jsonObject = JSONObject(responseString)
-                val webUrl = jsonObject.getString("urlweb")
-                
+
+                val isExpired = jsonObject.optBoolean("expired", false)
+                val isActive = jsonObject.optBoolean("active", true)
+                val expiryMessage = jsonObject.optString("expiry_message", "ستاسو پلان ختم شوی دی")
+
+                if (isExpired || !isActive) {
+                    runOnUiThread {
+                        showPlanExpired(expiryMessage)
+                    }
+                    return@Thread
+                }
+
+                val webUrl = jsonObject.optString("urlweb", "https://www.google.com")
                 runOnUiThread {
+                    expiredLayout.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
                     webView.loadUrl(webUrl)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
-                // که تېروتنه وشوه، د خوندیتوب لپاره یو ډیفالت لینک لود کړه تر څو صفحه سپینه پاتې نشي
                 runOnUiThread {
+                    expiredLayout.visibility = View.GONE
+                    webView.visibility = View.VISIBLE
                     webView.loadUrl("https://www.google.com")
                 }
             }
