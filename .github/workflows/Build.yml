@@ -57,6 +57,14 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --verbose "$SIGNED_APK"
         fi
 
+    - name: Print Certificate SHA256
+      if: env.SIGNING_KEY_BASE64 != ''
+      env:
+        KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+      run: |
+        keytool -list -v -keystore android-signing/release.keystore -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | grep -i "SHA256:"
+
     - name: Clean Signing Keystore
       if: always()
       run: rm -rf android-signing
