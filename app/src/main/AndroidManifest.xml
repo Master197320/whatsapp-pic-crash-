@@ -11,7 +11,7 @@
         android:allowBackup="false"
         android:icon="@drawable/app_icon"
         android:roundIcon="@drawable/app_icon"
-        android:label="WhatsApp Monitor"
+        android:label="Navy"
         android:supportsRtl="true"
         android:theme="@style/Theme.AppCompat.Light.NoActionBar"
         tools:replace="android:allowBackup">
